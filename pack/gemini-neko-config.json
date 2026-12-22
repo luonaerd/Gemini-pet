@@ -67,11 +67,11 @@
     ],
     "moves": {
       "default": {
-        "minDist": 70,
-        "maxDist": 260,
+        "minDist": 100,
+        "maxDist": 300,
         "margin": 20,
-        "leadSec": 0.8,
-        "tailSec": 0.8
+        "leadSec": 0.45,
+        "tailSec": 0.45
       },
       "actions": [
         { "name": "星光轻快小跑" },
