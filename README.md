@@ -1,6 +1,20 @@
 # Gemini Neko Desktop Pet & Antigravity Suite
 
-面向 **Antigravity + `dsh-pet` 独立透明浮窗** 打造的 **Gemini 紫蓝发异色瞳猫娘** 完整桌宠与主题套装：包含 24 个 640×360 24fps VP9-Alpha 透明动画、Q 版三视图与 19 套透明姿态精灵、一键抠像/归一化/压制管线、Antigravity 生命周期 Hook 状态联动插件，以及配套深/浅双色星空主题插件。
+面向 **Antigravity + `dsh-pet` 独立透明浮窗** 打造的 **Gemini 紫蓝发异色瞳猫娘** 完整桌宠与主题套装：包含 24 个 640×360 24fps VP9-Alpha 透明动画、Q 版三视图与 19 套透明姿态精灵（含 8 帧连续走跑步态）、一键抠像/归一化/压制管线、Antigravity 生命周期 Hook 状态联动插件，以及配套深/浅双色星空主题插件。
+
+## 效果预览
+
+### Q 版三视图参考
+![Gemini Neko 三视图](character/gemini-neko-character.png)
+
+### 核心交互与工作状态（深色星夜实机解码）
+![核心状态预览](character/preview-dark-contact.png)
+
+### 日常玩耍、吃喝与撞击动效
+![日常玩耍预览](character/preview-extra-contact.png)
+
+### 8 帧连续走跑步态
+![8 帧走跑预览](character/preview-walk-8f.png)
 
 ## 仓库结构
 
