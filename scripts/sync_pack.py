@@ -93,21 +93,61 @@ def _sync_local() -> tuple[int, int]:
 
 
 def _install_to_dsh() -> Path:
-    pet_root = _dsh_home() / "dsh-pet" / "pet"
-    dst_anim = pet_root / f"{PET_PREFIX}-animation"
-    dst_anim.mkdir(parents=True, exist_ok=True)
+    data_root = _dsh_home() / "dsh-pet"
+    main_anim = data_root / "main-animation" / "webm"
+    main_anim.mkdir(parents=True, exist_ok=True)
 
-    shutil.copy2(PACK_CONFIG, pet_root / PACK_CONFIG.name)
+    # Load Gemini Neko pack config and install directly as the sole `main` pet
+    # so the built-in blue maid is completely replaced (no duplicate or hidden maid entry).
+    cfg = json.loads(PACK_CONFIG.read_text(encoding="utf-8"))
+    if cfg.get("pets"):
+        cfg["pets"][0]["id"] = "main"
+    cfg.setdefault("memes", {})
+    cfg.setdefault("notificationsEnabled", False)
+    cfg.setdefault("notifyWhenFocused", False)
+    cfg.setdefault("clickSoundEnabled", True)
+    cfg.setdefault("nameTooltipEnabled", True)
+    cfg.setdefault("automationSilent", False)
+    cfg.setdefault("confineToScreen", False)
+    cfg.setdefault("trayEnabled", True)
+    cfg.setdefault("whisperImageEnabled", False)
+    cfg.setdefault("chatImageEnabled", False)
+
+    (data_root / "main-config.jsonc").write_text(
+        json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
     for src in sorted(PACK_ANIM_DIR.glob("*.webm")):
-        shutil.copy2(src, dst_anim / src.name)
+        shutil.copy2(src, main_anim / src.name)
 
-    for role in ("avatar", "character"):
-        for ext in IMAGE_EXTS:
-            cand = PACK_DIR / f"{PET_PREFIX}-{role}{ext}"
-            if cand.is_file():
-                shutil.copy2(cand, pet_root / cand.name)
-                break
-    return pet_root
+    # Clean up old pet/gemini-neko-* duplicate if present
+    old_pet_root = data_root / "pet"
+    if old_pet_root.is_dir():
+        for name in (f"{PET_PREFIX}-config.json", f"{PET_PREFIX}-config.jsonc"):
+            p = old_pet_root / name
+            if p.is_file():
+                p.unlink()
+        old_anim = old_pet_root / f"{PET_PREFIX}-animation"
+        if old_anim.is_dir():
+            shutil.rmtree(old_anim)
+        for role in ("avatar", "character"):
+            for ext in IMAGE_EXTS:
+                p = old_pet_root / f"{PET_PREFIX}-{role}{ext}"
+                if p.is_file():
+                    p.unlink()
+        if not any(old_pet_root.iterdir()):
+            old_pet_root.rmdir()
+
+    # Replace built-in runtime logo/character preview images with Gemini Neko assets when present
+    pkg_assets = Path(__file__).resolve().parent.parent / "runtime" / "node_modules" / "dsh-pet" / "assets"
+    if pkg_assets.is_dir():
+        avatar_src = PACK_DIR / f"{PET_PREFIX}-avatar.png"
+        char_src = PACK_DIR / f"{PET_PREFIX}-character.png"
+        if avatar_src.is_file():
+            shutil.copy2(avatar_src, pkg_assets / "logo.png")
+        if char_src.is_file():
+            shutil.copy2(char_src, pkg_assets / "main-character.png")
+
+    return data_root
 
 
 def _read_standalone_runtime() -> tuple[int | None, str | None]:

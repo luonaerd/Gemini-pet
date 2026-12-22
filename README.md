@@ -44,14 +44,12 @@ gemini-neko-pet/
 # 1) 安装 dsh-pet 运行时（需 Node.js >= 22.12）
 npm install --prefix .\runtime --legacy-peer-deps
 
-# 2) 安装 Gemini 猫娘角色包到 ~/.dsh/dsh-pet/pet/
+# 2) 将 Gemini 猫娘作为唯一主宠物安装到 ~/.dsh/dsh-pet/
 python scripts/sync_pack.py --install
 
-# 3) 启动桌面悬浮宠
+# 3) 启动桌面悬浮宠（也可双击 start-gemini-neko-silent.vbs 无黑框静默启动）
 .\start-gemini-neko.bat
 ```
-
-> 如需隐藏内置蓝发女仆只保留 Gemini 猫娘，可在 `C:\Users\<用户名>\.dsh\dsh-pet\main-config.jsonc` 中将 `main` 的 `display` 设为 `"none"`，或在桌宠右键菜单 / 系统托盘中切换。
 
 ### 2. 安装 Antigravity 主题与状态联动插件
 
