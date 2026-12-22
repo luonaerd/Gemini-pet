@@ -1,0 +1,23 @@
+# Local tools & runtime dependencies
+.tools/
+runtime/node_modules/
+
+# Intermediate / duplicate video pipeline artifacts (final 24 .webm live in pack/)
+video/
+pr/
+step01/
+step02/
+step03/
+step04/
+
+# Python & OS caches
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Secrets & local runtime state
+.env
+.env.*
+standalone-runtime.json

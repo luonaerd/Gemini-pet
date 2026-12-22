@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="colBackdrop" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#16172A" stop-opacity="0"/>
+      <stop offset="3.5%" stop-color="#16172A" stop-opacity="0.86"/>
+      <stop offset="7%" stop-color="#16172A" stop-opacity="0.93"/>
+      <stop offset="93%" stop-color="#16172A" stop-opacity="0.93"/>
+      <stop offset="96.5%" stop-color="#16172A" stop-opacity="0.86"/>
+      <stop offset="100%" stop-color="#16172A" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="edgeShimmer" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#B8A6FF" stop-opacity="0"/>
+      <stop offset="18%" stop-color="#B8A6FF" stop-opacity="0.11"/>
+      <stop offset="82%" stop-color="#B8A6FF" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#B8A6FF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1000" height="1000" fill="url(#colBackdrop)"/>
+  <rect x="26" y="0" width="2" height="1000" fill="url(#edgeShimmer)"/>
+  <rect x="972" y="0" width="2" height="1000" fill="url(#edgeShimmer)"/>
+</svg>

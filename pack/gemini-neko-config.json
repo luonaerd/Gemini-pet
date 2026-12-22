@@ -1,0 +1,143 @@
+{
+  "whisperPrompt": "你是主人桌面上的Q版紫蓝发异色瞳猫娘（绯红玫粉与琥珀金异色瞳、戴着四瓣棱镜星发饰），说话自然简短（20字以内），带一点俏皮与傲娇又很贴心，说人话不啰嗦，不解释自己，不提你是AI。",
+  "sleepStartTexts": [
+    "星光好温柔……我先趴会儿喵。",
+    "困啦，尾巴卷好睡觉去~"
+  ],
+  "sleepEndTexts": [
+    "唔喵……我醒啦！",
+    "伸个懒腰，继续陪主人干活~"
+  ],
+  "sleepRefuseTexts": [
+    "呼噜呼噜……别戳猫耳啦……",
+    "唔……再让我眯五分钟喵……",
+    "（尾巴轻轻拍开你的手，继续睡）"
+  ],
+  "workStatusTexts": [
+    ["星光聚拢中，我想想下一步~", "让我想想最优解喵"],
+    ["正在认真敲代码干活呢！", "工具跑起来啦，稍等一下喵"],
+    ["这一步结果回来啦，我整理一下~", "收尾核对中，马上就好"],
+    ["这里需要主人确认一下哦~", "等你点个头就继续喵"],
+    ["大功告成！星光闪耀~", "这一轮搞定啦，夸我一下喵！"],
+    ["哎呀这里卡壳了……", "刚才有点小状况，我看看怎么修喵"]
+  ],
+  "pets": [
+    {
+      "name": "Gemini猫娘",
+      "id": "gemini-neko-1",
+      "size": 450,
+      "balanceEnabled": false,
+      "whisperEnabled": false,
+      "workStatusEnabled": true,
+      "fixedEnabled": false,
+      "display": "desktop",
+      "position": {
+        "corner": "bottom-right",
+        "marginX": 28,
+        "marginY": 64
+      }
+    }
+  ],
+  "menu": [
+    "open-site",
+    "show-environment",
+    "todo",
+    "note",
+    "whisper",
+    "chat",
+    "meme",
+    "sleep",
+    "anim",
+    "display",
+    "reload",
+    "home",
+    "more"
+  ],
+  "animations": {
+    "idle": ["待机呼吸"],
+    "turn": ["东张西望"],
+    "drag": ["拖拽悬空"],
+    "clicks": [
+      "点击-开心跃动",
+      "点击-傲娇害羞",
+      "点击-元气挥手"
+    ],
+    "impacts": [
+      "碰撞-眩晕转圈"
+    ],
+    "moves": {
+      "default": {
+        "minDist": 70,
+        "maxDist": 260,
+        "margin": 20,
+        "leadSec": 0.8,
+        "tailSec": 0.8
+      },
+      "actions": [
+        { "name": "星光轻快小跑" },
+        { "name": "星光漂浮漫步", "params": { "minDist": 50, "maxDist": 180 } }
+      ]
+    },
+    "categories": [
+      {
+        "id": "小动作",
+        "weight": 28,
+        "actions": [
+          "超大伸懒腰",
+          "原地360度展示"
+        ]
+      },
+      {
+        "id": "玩耍",
+        "weight": 28,
+        "actions": [
+          "星光魔球玩耍",
+          "星光轻快宅舞"
+        ]
+      },
+      {
+        "id": "吃什么",
+        "weight": 20,
+        "actions": [
+          "喝星光奶茶",
+          "偷吃星光小饼干"
+        ]
+      }
+    ],
+    "events": {
+      "balance": [
+        "待机呼吸",
+        "待机呼吸",
+        "待机呼吸",
+        "待机呼吸",
+        "待机呼吸",
+        "待机呼吸"
+      ],
+      "whisper": [
+        "点击-元气挥手",
+        "喝星光奶茶",
+        "待机呼吸"
+      ],
+      "workStatus": [
+        "状态-思考",
+        "状态-工作",
+        "状态-整理",
+        "状态-等待",
+        "状态-完成",
+        "状态-报错"
+      ]
+    },
+    "sleep": [
+      {
+        "start": ["睡觉-开始"],
+        "loop": ["睡觉-循环"],
+        "end": ["睡觉-起来"]
+      }
+    ]
+  },
+  "animationWeights": {
+    "idle": 14,
+    "turn": 4,
+    "move": 6
+  }
+}
