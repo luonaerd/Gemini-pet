@@ -1,12 +1,14 @@
-"""Render all 13 MVP 640x360 24fps VP9-alpha transparent .webm animations from extracted chibi poses.
+"""Render all 13 MVP 640x360 VP9-alpha transparent .webm animations from extracted chibi poses (default 60fps).
 
 用法:
-  python scripts/render_chibi_anims.py
+  python scripts/render_chibi_anims.py          # 默认 60fps
+  $env:PET_FPS=30; python scripts/render_chibi_anims.py
 """
 
 from __future__ import annotations
 
 import math
+import os
 import subprocess
 from pathlib import Path
 
@@ -17,7 +19,7 @@ from _common import CHARACTER_DIR, STEP04_DIR, get_ffmpeg
 
 POSES_DIR = CHARACTER_DIR / "poses"
 W, H = 640, 360
-FPS = 24
+FPS = int(os.environ.get("PET_FPS", "60"))
 CENTER_X = 320.0
 FEET_Y = 330.0
 STAND_H = 264.0

@@ -1,6 +1,6 @@
 # Gemini Neko Desktop Pet & Antigravity Suite
 
-面向 **Antigravity + `dsh-pet` 独立透明浮窗** 打造的 **Gemini 紫蓝发异色瞳猫娘** 完整桌宠与主题套装：包含 24 个 640×360 24fps VP9-Alpha 透明动画、Q 版三视图与 19 套透明姿态精灵（含 8 帧连续走跑步态）、一键抠像/归一化/压制管线、Antigravity 生命周期 Hook 状态联动插件，以及配套深/浅双色星空主题插件。
+面向 **Antigravity + `dsh-pet` 独立透明浮窗** 打造的 **Gemini 紫蓝发异色瞳猫娘** 完整桌宠与主题套装：包含 24 个 640×360 60fps VP9-Alpha 透明动画、Q 版三视图与 19 套透明姿态精灵（含 8 帧连续走跑步态）、一键抠像/归一化/压制管线、Antigravity 生命周期 Hook 状态联动插件，以及配套深/浅双色星空主题插件。
 
 ## 效果预览
 
@@ -25,7 +25,7 @@ gemini-neko-pet/
 │   ├── gemini-neko-config.json        # 角色配置（450px、无余额菜单、完整 24 动作与权重）
 │   ├── gemini-neko-avatar.png         # 512x512 头像
 │   ├── gemini-neko-character.png      # 16:9 三视图参考图
-│   └── gemini-neko-animation/*.webm   # 24 个 640x360 24fps VP9-Alpha 透明动画
+│   └── gemini-neko-animation/*.webm   # 24 个 640x360 60fps VP9-Alpha 透明动画
 ├── prompts/                           # 10 秒常规/工作态与睡觉三段接力 AI 视频绿幕提示词
 ├── scripts/                           # 渲染、抠像、归一化、压制、透明校验与一键安装脚本
 ├── antigravity-plugins/               # 配套 Antigravity 插件

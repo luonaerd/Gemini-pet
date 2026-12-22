@@ -1,4 +1,4 @@
-"""Render 11 additional 640x360 24fps VP9-alpha animations (turn, moves, impacts, wave, daily/play/food).
+"""Render 11 additional 640x360 VP9-alpha animations (turn, moves, impacts, wave, daily/play/food; default 60fps).
 
 用法:
   python scripts/render_extra_anims.py
@@ -354,6 +354,11 @@ def main() -> int:
         ("喝星光奶茶", 4.6, anim_milktea),
         ("偷吃星光小饼干", 4.6, anim_snack),
     ]
+
+    import sys
+    skip_walk = "--skip-walk" in sys.argv[1:]
+    if skip_walk:
+        jobs = [j for j in jobs if j[0] not in ("星光轻快小跑", "星光漂浮漫步")]
 
     for idx, (name, sec, fn) in enumerate(jobs, start=1):
         frames = int(round(sec * FPS))
