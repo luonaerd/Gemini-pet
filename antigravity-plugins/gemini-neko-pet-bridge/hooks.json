@@ -1,9 +1,23 @@
 {
   "gemini-neko-status": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "py -3 bridge.py",
+        "timeout": 3
+      }
+    ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python bridge.py",
+        "command": "py -3 bridge.py",
+        "timeout": 3
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "py -3 bridge.py",
         "timeout": 3
       }
     ],
@@ -13,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python bridge.py",
+            "command": "py -3 bridge.py",
             "timeout": 3
           }
         ]
@@ -25,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python bridge.py",
+            "command": "py -3 bridge.py",
             "timeout": 3
           }
         ]
@@ -34,7 +48,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python bridge.py",
+        "command": "py -3 bridge.py",
         "timeout": 3
       }
     ]

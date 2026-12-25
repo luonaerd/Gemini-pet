@@ -1,4 +1,4 @@
 {
   "name": "gemini-neko-pet-bridge",
-  "description": "Syncs Antigravity agent lifecycle events (thinking, working, waiting, result, success, error) to the local Gemini Neko desktop pet via dsh-pet standalone HTTP API."
+  "description": "Syncs Antigravity agent lifecycle events (SessionStart, Pre/PostInvocation, Pre/PostToolUse, Stop) to the local Gemini Neko desktop pet via dsh-pet standalone HTTP API (work-status, broadcast, anim)."
 }
