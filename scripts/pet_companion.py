@@ -17,7 +17,9 @@ import json
 import os
 import random
 import re
+import shutil
 import signal
+import subprocess
 import sys
 import time
 import urllib.error
@@ -82,6 +84,92 @@ def _pet_dir() -> Path:
 
 def _pause_flag() -> Path:
     return _pet_dir() / "antigravity-sync.paused"
+
+
+def _exe_cache_file() -> Path:
+    return _pet_dir() / "antigravity-exe-path.txt"
+
+
+def _save_exe_path(exe_path: str) -> None:
+    try:
+        p = Path(exe_path)
+        if p.is_file():
+            cache = _exe_cache_file()
+            if not cache.is_file() or cache.read_text(encoding="utf-8", errors="ignore").strip() != str(p):
+                cache.write_text(str(p) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _find_antigravity_exe() -> Path | None:
+    candidates: list[Path] = []
+    env_exe = os.environ.get("ANTIGRAVITY_EXE", "").strip()
+    if env_exe:
+        candidates.append(Path(env_exe))
+
+    cache = _exe_cache_file()
+    if cache.is_file():
+        try:
+            cached = cache.read_text(encoding="utf-8", errors="ignore").strip()
+            if cached:
+                candidates.append(Path(cached))
+        except Exception:
+            pass
+
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        candidates.append(Path(local_app) / "Programs" / "antigravity" / "Antigravity.exe")
+        candidates.append(Path(local_app) / "Programs" / "Antigravity" / "Antigravity.exe")
+
+    for env_key in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(env_key, "").strip()
+        if base:
+            candidates.append(Path(base) / "Antigravity" / "Antigravity.exe")
+            candidates.append(Path(base) / "antigravity" / "Antigravity.exe")
+
+    for p in candidates:
+        try:
+            if p.is_file():
+                return p
+        except Exception:
+            continue
+
+    for cmd in ("Antigravity.exe", "antigravity"):
+        found = shutil.which(cmd)
+        if found and Path(found).is_file():
+            return Path(found)
+    return None
+
+
+def _launch_antigravity() -> tuple[bool, str]:
+    exe = _find_antigravity_exe()
+    if exe is None:
+        _log("launch_antigravity failed: executable not found")
+        return False, "没找到 Antigravity 安装路径，可以手动打开一次喵~"
+
+    base_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    breakaway_flags = base_flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
+
+    for flags in (breakaway_flags, base_flags):
+        try:
+            subprocess.Popen(
+                [str(exe)],
+                cwd=str(exe.parent),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+                close_fds=True,
+            )
+            _log(f"launch_antigravity started exe={exe}")
+            return True, "Antigravity 没开，正在帮你启动程序啦，稍等几秒喵~"
+        except PermissionError:
+            continue
+        except Exception as exc:
+            _log(f"launch_antigravity err={type(exc).__name__}")
+            return False, "启动 Antigravity 失败了，可以手动点图标打开喵~"
+
+    return False, "启动 Antigravity 失败了，可以手动点图标打开喵~"
 
 
 def _is_paused() -> bool:
@@ -248,9 +336,9 @@ def _focus_antigravity_window() -> tuple[bool, str]:
     SW_SHOW = 5
 
     EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    candidates: list[tuple[int, str]] = []
+    candidates: list[tuple[int, str, str]] = []
 
-    def _get_exe_name(pid: int) -> str:
+    def _get_exe_path(pid: int) -> str:
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return ""
@@ -258,7 +346,7 @@ def _focus_antigravity_window() -> tuple[bool, str]:
             buf = ctypes.create_unicode_buffer(512)
             size = wintypes.DWORD(len(buf))
             if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-                return Path(buf.value).name.lower()
+                return buf.value
             return ""
         finally:
             kernel32.CloseHandle(handle)
@@ -271,18 +359,19 @@ def _focus_antigravity_window() -> tuple[bool, str]:
             return True
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        exe = _get_exe_name(pid.value)
-        if exe == "antigravity.exe":
+        exe_path = _get_exe_path(pid.value)
+        if exe_path and Path(exe_path).name.lower() == "antigravity.exe":
             title_buf = ctypes.create_unicode_buffer(length + 1)
             user32.GetWindowTextW(hwnd, title_buf, length + 1)
-            candidates.append((hwnd, title_buf.value.strip()))
+            candidates.append((hwnd, title_buf.value.strip(), exe_path))
         return True
 
     user32.EnumWindows(EnumWindowsProc(_cb), 0)
     if not candidates:
-        return False, "没找到 Antigravity 窗口，还没打开吗喵？"
+        return _launch_antigravity()
 
-    hwnd, title = candidates[0]
+    hwnd, title, exe_path = candidates[0]
+    _save_exe_path(exe_path)
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW_RESTORE)
     else:
