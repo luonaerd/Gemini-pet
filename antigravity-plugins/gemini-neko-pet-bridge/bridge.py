@@ -163,6 +163,15 @@ def _http_json(
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as resp:
             status = getattr(resp, "status", 200)
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+            if raw:
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, dict) and parsed.get("ok") is False:
+                        reason = parsed.get("reason") or "error"
+                        return False, f"ERR:{reason}"
+                except Exception:
+                    pass
             return 200 <= status < 300, f"HTTP {status}"
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
@@ -187,7 +196,7 @@ def _send_broadcast(
     duration_ms: int = 4500,
     anim: bool = False,
 ) -> tuple[bool, str]:
-    q = urllib.parse.urlencode({"pet": pet_id})
+    q = urllib.parse.urlencode({"pet": pet_id, "surface": "any"})
     return _http_json(
         rt,
         "POST",
@@ -197,7 +206,7 @@ def _send_broadcast(
 
 
 def _send_anim(rt: tuple[int, str], pet_id: str, name: str) -> tuple[bool, str]:
-    q = urllib.parse.urlencode({"pet": pet_id})
+    q = urllib.parse.urlencode({"pet": pet_id, "surface": "any"})
     return _http_json(rt, "POST", f"anim?{q}", {"name": name})
 
 
