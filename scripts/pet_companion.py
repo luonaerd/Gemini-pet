@@ -504,13 +504,32 @@ def _wait_for_runtime() -> tuple[int, str, int] | None:
         rt = _read_runtime()
         if rt is not None:
             try:
-                status, _ = _http_json(rt, "GET", "config", timeout=1.5)
-                if status == 200:
+                # Probe an authenticated endpoint (/state) so stale tokens from
+                # a previous dsh-pet session (which return 403) are rejected
+                # until standalone.js finishes writing the fresh runtime.json.
+                status, data = _http_json(rt, "GET", "state", timeout=1.5)
+                if status == 200 and data.get("ok") is not False:
                     return rt
             except Exception:
                 pass
         time.sleep(0.5)
     return None
+
+
+def _register_menu_with_retry(
+    rt: tuple[int, str, int],
+) -> tuple[bool, tuple[int, str, int]]:
+    """Register menu items, retrying briefly if standalone.js just rotated its token."""
+    deadline = time.time() + STARTUP_WAIT_SEC
+    cur_rt = rt
+    while not _STOP and time.time() < deadline:
+        if _register_menu(cur_rt):
+            return True, cur_rt
+        time.sleep(0.6)
+        fresh = _read_runtime()
+        if fresh is not None:
+            cur_rt = fresh
+    return False, cur_rt
 
 
 def main() -> int:
@@ -525,7 +544,8 @@ def main() -> int:
 
     default_pet = _resolve_pet_id()
     last_anim: list[str] = []
-    if not _register_menu(rt):
+    ok, rt = _register_menu_with_retry(rt)
+    if not ok:
         _log("initial register_menu failed; exiting")
         return 1
 
@@ -556,6 +576,15 @@ def main() -> int:
                     _log("dsh-pet unreachable; exiting")
                     break
                 time.sleep(1.5)
+                continue
+
+            if status == 403:
+                _log("auth 403 (token rotated?); refreshing runtime and re-registering")
+                time.sleep(0.5)
+                fresh_rt = _read_runtime()
+                if fresh_rt is not None:
+                    rt = fresh_rt
+                    _register_menu(rt)
                 continue
 
             if status == 404 or data.get("reason") == "unknown-owner":
