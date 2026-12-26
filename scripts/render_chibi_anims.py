@@ -1,4 +1,5 @@
-"""Render all 13 MVP 640x360 VP9-alpha transparent .webm animations from extracted chibi poses (default 60fps).
+"""Render all 13 core 640x360 VP9-alpha transparent .webm animations at true 60fps
+using Live2D-style multi-zone mesh deformation + sub-pixel affine warping (zero 1px jitter).
 
 用法:
   python scripts/render_chibi_anims.py          # 默认 60fps
@@ -16,6 +17,12 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from _common import CHARACTER_DIR, STEP04_DIR, get_ffmpeg
+from anim_engine import (
+    DeformParams,
+    RiggedSpriteCache,
+    render_deformed_sprite_layer,
+    warp_rgba_affine,
+)
 
 POSES_DIR = CHARACTER_DIR / "poses"
 W, H = 640, 360
@@ -47,6 +54,15 @@ def _bell(t: float, start: float, end: float, ramp: float = 0.15) -> float:
     return 1.0
 
 
+def _twitch(t: float, center: float, width: float = 0.045) -> float:
+    """Brief organic ear twitch pulse peaking at center."""
+    d = abs(t - center)
+    if d >= width:
+        return 0.0
+    u = 1.0 - d / width
+    return math.sin(u * math.pi * 0.5) ** 2
+
+
 def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     for p in (
         r"C:\Windows\Fonts\segoeuib.ttf",
@@ -62,7 +78,7 @@ def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
 
 
 class SpriteAsset:
-    """Pre-scaled RGBA pose with horizontal median alignment & bottom anchor."""
+    """Pre-scaled RGBA pose with horizontal median alignment, bottom anchor & lazy Live2D rig."""
 
     def __init__(self, path: Path, target_h: float):
         raw = Image.open(path).convert("RGBA")
@@ -75,6 +91,13 @@ class SpriteAsset:
         self.med_x = float(np.median(xs)) if len(xs) else nw / 2.0
         self.bottom_y = float(ys.max()) if len(ys) else nh - 1.0
         self.top_y = float(ys.min()) if len(ys) else 0.0
+        self._rig: RiggedSpriteCache | None = None
+
+    @property
+    def rig(self) -> RiggedSpriteCache:
+        if self._rig is None:
+            self._rig = RiggedSpriteCache(self.img, self.med_x, self.top_y, self.bottom_y)
+        return self._rig
 
 
 def _render_sprite_layer(
@@ -85,32 +108,39 @@ def _render_sprite_layer(
     sy: float = 1.0,
     rot_deg: float = 0.0,
     pivot: str = "feet",
+    deform: DeformParams | None = None,
 ) -> Image.Image:
-    im = sp.img
-    nw = max(2, int(round(im.width * sx)))
-    nh = max(2, int(round(im.height * sy)))
-    if nw != im.width or nh != im.height:
-        im = im.resize((nw, nh), Image.Resampling.BICUBIC)
-
-    anchor_x = sp.med_x * sx
-    anchor_y = (sp.bottom_y * sy) if pivot == "feet" else (sp.top_y * sy + 24.0 * sy)
-
-    if abs(rot_deg) > 0.05:
-        pad = int(max(nw, nh) * 0.45) + 12
-        pw, ph = nw + pad * 2, nh + pad * 2
-        tmp = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
-        tmp.paste(im, (pad, pad))
-        center_px = (pad + anchor_x, pad + anchor_y)
-        im = tmp.rotate(-rot_deg, resample=Image.Resampling.BICUBIC, center=center_px)
-        anchor_x = center_px[0]
-        anchor_y = center_px[1]
-
+    if deform is not None:
+        return render_deformed_sprite_layer(
+            sp.rig,
+            deform,
+            W,
+            H,
+            CENTER_X,
+            FEET_Y,
+            STAND_H,
+            dx=dx,
+            dy=dy,
+            sx=sx,
+            sy=sy,
+            rot_deg=rot_deg,
+            pivot=pivot,
+        )
+    anchor_x = sp.med_x
+    anchor_y = sp.bottom_y if pivot == "feet" else (sp.top_y + 24.0)
     target_y = (FEET_Y + dy) if pivot == "feet" else (FEET_Y - STAND_H + 24.0 + dy)
-    px = int(round(CENTER_X + dx - anchor_x))
-    py = int(round(target_y - anchor_y))
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    layer.alpha_composite(im, (px, py))
-    return layer
+    return warp_rgba_affine(
+        sp.img,
+        W,
+        H,
+        anchor_x,
+        anchor_y,
+        CENTER_X + dx,
+        target_y,
+        sx=sx,
+        sy=sy,
+        rot_deg=rot_deg,
+    )
 
 
 def _composite_sprite(
@@ -123,10 +153,11 @@ def _composite_sprite(
     rot_deg: float = 0.0,
     opacity: float = 1.0,
     pivot: str = "feet",
+    deform: DeformParams | None = None,
 ) -> None:
     if opacity <= 0.01:
         return
-    layer = _render_sprite_layer(sp, dx=dx, dy=dy, sx=sx, sy=sy, rot_deg=rot_deg, pivot=pivot)
+    layer = _render_sprite_layer(sp, dx=dx, dy=dy, sx=sx, sy=sy, rot_deg=rot_deg, pivot=pivot, deform=deform)
     if opacity < 0.995:
         arr = np.array(layer, dtype=np.float32)
         arr[:, :, 3] *= opacity
@@ -145,18 +176,44 @@ def _blend_two_sprites(
     sy: float = 1.0,
     rot_deg: float = 0.0,
     pivot: str = "feet",
+    deform: DeformParams | None = None,
+    deform_b: DeformParams | None = None,
 ) -> None:
-    """Linearly blend two aligned poses without mid-crossfade alpha dip."""
+    """Premultiplied linear blend of two sub-pixel aligned (and optionally Live2D-deformed) poses."""
     u = max(0.0, min(1.0, u))
-    if u <= 0.01:
-        _composite_sprite(canvas, sp_a, dx=dx, dy=dy, sx=sx, sy=sy, rot_deg=rot_deg, pivot=pivot)
+    if u <= 0.008:
+        _composite_sprite(canvas, sp_a, dx=dx, dy=dy, sx=sx, sy=sy, rot_deg=rot_deg, pivot=pivot, deform=deform)
         return
-    if u >= 0.99:
-        _composite_sprite(canvas, sp_b, dx=dx, dy=dy, sx=sx, sy=sy, rot_deg=rot_deg, pivot=pivot)
+    if u >= 0.992:
+        _composite_sprite(
+            canvas,
+            sp_b,
+            dx=dx,
+            dy=dy,
+            sx=sx,
+            sy=sy,
+            rot_deg=rot_deg,
+            pivot=pivot,
+            deform=deform_b if deform_b is not None else deform,
+        )
         return
-    la = np.array(_render_sprite_layer(sp_a, dx=dx, dy=dy, sx=sx, sy=sy, rot_deg=rot_deg, pivot=pivot), dtype=np.float32)
-    lb = np.array(_render_sprite_layer(sp_b, dx=dx, dy=dy, sx=sx, sy=sy, rot_deg=rot_deg, pivot=pivot), dtype=np.float32)
-    # Premultiplied linear interpolation preserves full solid alpha on overlap
+    la = np.array(
+        _render_sprite_layer(sp_a, dx=dx, dy=dy, sx=sx, sy=sy, rot_deg=rot_deg, pivot=pivot, deform=deform),
+        dtype=np.float32,
+    )
+    lb = np.array(
+        _render_sprite_layer(
+            sp_b,
+            dx=dx,
+            dy=dy,
+            sx=sx,
+            sy=sy,
+            rot_deg=rot_deg,
+            pivot=pivot,
+            deform=deform_b if deform_b is not None else deform,
+        ),
+        dtype=np.float32,
+    )
     pa = la[:, :, :3] * (la[:, :, 3:4] / 255.0)
     pb = lb[:, :, :3] * (lb[:, :, 3:4] / 255.0)
     out_a = la[:, :, 3:4] * (1.0 - u) + lb[:, :, 3:4] * u
@@ -186,7 +243,6 @@ def _draw_four_star(
         )
         for i in range(8)
     ]
-    # Soft feathered star glow (no harsh circular disk)
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     gdraw = ImageDraw.Draw(glow, "RGBA")
     r_halo = radius * 0.85
@@ -194,7 +250,10 @@ def _draw_four_star(
     glow = glow.filter(ImageFilter.GaussianBlur(radius=max(2.0, radius * 0.42)))
     layer.alpha_composite(glow)
 
-    draw = ImageDraw.Draw(layer, "RGBA")
+    # Always draw on a dedicated RGBA overlay and alpha_composite so low-alpha shapes
+    # NEVER overwrite (punch holes into) opaque character pixels beneath!
+    star_ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(star_ov, "RGBA")
     a_main = int(max(0, min(255, alpha * 248)))
     draw.polygon(pts, fill=(rgb[0], rgb[1], rgb[2], a_main))
     core_pts = [
@@ -205,36 +264,37 @@ def _draw_four_star(
         for i in range(8)
     ]
     draw.polygon(core_pts, fill=(255, 252, 255, int(a_main * 0.9)))
+    layer.alpha_composite(star_ov)
 
 
 def _draw_thought_bubbles(layer: Image.Image, phase: float, fade: float) -> None:
     if fade <= 0.02:
         return
-    draw = ImageDraw.Draw(layer, "RGBA")
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ov, "RGBA")
     bob = math.sin(phase * 2.0 * math.pi * 2.0) * 3.0
     a_fill = int(218 * fade)
     a_rim = int(220 * fade)
     for cx, cy, r in ((396, 114 + bob * 0.4, 5.5), (412, 95 + bob * 0.7, 9.0)):
         draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(44, 38, 86, a_fill), outline=(196, 178, 255, a_rim), width=2)
-    # Fluffy lavender cloud silhouette (outer rim lobes -> inner fill lobes, zero colliding oval)
     mcx, mcy = 442, 65 + bob
     lobes = ((-16, 4, 15, 13), (16, 4, 15, 13), (0, -6, 19, 15), (0, 6, 22, 13))
     for ox, oy, rx, ry in lobes:
         draw.ellipse((mcx + ox - rx - 2, mcy + oy - ry - 2, mcx + ox + rx + 2, mcy + oy + ry + 2), fill=(196, 178, 255, int(195 * fade)))
     for ox, oy, rx, ry in lobes:
         draw.ellipse((mcx + ox - rx, mcy + oy - ry, mcx + ox + rx, mcy + oy + ry), fill=(42, 36, 84, a_fill))
+    layer.alpha_composite(ov)
     _draw_four_star(layer, mcx, mcy, 11.5, (245, 196, 94), fade, rot_deg=phase * 180.0)
 
 
 def _draw_holo_console(layer: Image.Image, phase: float, fade: float) -> None:
     if fade <= 0.02:
         return
-    draw = ImageDraw.Draw(layer, "RGBA")
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ov, "RGBA")
     y_off = math.sin(phase * 2.0 * math.pi * 3.0) * 2.2
     x1, y1, x2, y2 = 248, 228 + y_off, 392, 274 + y_off
-    # Translucent periwinkle-indigo glass panel
     draw.rounded_rectangle((x1, y1, x2, y2), radius=10, fill=(38, 34, 78, int(175 * fade)), outline=(170, 158, 255, int(230 * fade)), width=2)
-    # Animated glowing code/star bars (no text)
     colors = [(164, 147, 244), (150, 184, 250), (242, 190, 92), (164, 147, 244)]
     for row in range(3):
         ry = y1 + 10 + row * 11
@@ -242,7 +302,7 @@ def _draw_holo_console(layer: Image.Image, phase: float, fade: float) -> None:
         bar_w = 24 + int(78 * (0.35 + 0.65 * abs(math.sin(prog * math.pi))))
         c = colors[row % len(colors)]
         draw.rounded_rectangle((x1 + 12, ry, x1 + 12 + bar_w, ry + 5), radius=2, fill=(c[0], c[1], c[2], int(215 * fade)))
-    # Rising mini stardust sparks from fingertips
+    layer.alpha_composite(ov)
     for idx in range(4):
         sp = (phase * 3.5 + idx * 0.25) % 1.0
         sx = 274 + idx * 31 + math.sin(sp * 6.28) * 6
@@ -255,10 +315,11 @@ def _draw_holo_console(layer: Image.Image, phase: float, fade: float) -> None:
 def _draw_crystal_cards(layer: Image.Image, phase: float, fade: float) -> None:
     if fade <= 0.02:
         return
-    draw = ImageDraw.Draw(layer, "RGBA")
-    # 3 translucent lavender cards smoothly gather from fan -> neatly stacked -> subtle pulse
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ov, "RGBA")
     gather = _ease_in_out(min(1.0, phase * 1.8)) if phase < 0.7 else 1.0
     specs = [(-56, -8, (164, 147, 244)), (0, -18, (150, 184, 250)), (56, -8, (206, 160, 248))]
+    stars = []
     for idx, (ox, oy, c) in enumerate(specs):
         cx = CENTER_X + ox * (1.0 - gather * 0.88)
         cy = 238 + oy * (1.0 - gather * 0.72) + idx * 2.5 * gather + math.sin(phase * 6.28 * 2 + idx) * 2.5
@@ -270,14 +331,17 @@ def _draw_crystal_cards(layer: Image.Image, phase: float, fade: float) -> None:
             outline=(c[0], c[1], c[2], int(240 * fade)),
             width=2,
         )
-        _draw_four_star(layer, cx, cy, 7.5, (242, 190, 92) if idx == 1 else c, fade * 0.9, rot_deg=idx * 25 + phase * 40)
+        stars.append((cx, cy, (242, 190, 92) if idx == 1 else c, idx * 25 + phase * 40))
+    layer.alpha_composite(ov)
+    for cx, cy, col, rdeg in stars:
+        _draw_four_star(layer, cx, cy, 7.5, col, fade * 0.9, rot_deg=rdeg)
 
 
 def _draw_sweat_and_cloud(layer: Image.Image, phase: float, fade: float) -> None:
     if fade <= 0.02:
         return
-    draw = ImageDraw.Draw(layer, "RGBA")
-    # Glossy blue-white anime sweat drop sliding gently down near right temple
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ov, "RGBA")
     drop_cycle = (phase * 2.0) % 1.0
     dx = 390
     dy = 132 + drop_cycle * 34
@@ -287,18 +351,18 @@ def _draw_sweat_and_cloud(layer: Image.Image, phase: float, fade: float) -> None
         draw.polygon(pts, fill=(176, 224, 255, int(235 * da)))
         draw.ellipse((dx - 7.5, dy - 2, dx + 7.5, dy + 11), fill=(176, 224, 255, int(235 * da)), outline=(95, 130, 195, int(220 * da)), width=2)
         draw.ellipse((dx - 3, dy + 1, dx, dy + 5), fill=(255, 255, 255, int(230 * da)))
-    # Cute mini dark-lavender worry cloud puff on upper-left (clean lobed silhouette)
     cx, cy = 236 + math.sin(phase * 6.28 * 2) * 3, 88 + math.cos(phase * 6.28 * 2) * 2
     lobes = ((-14, 4, 14, 11), (13, 4, 14, 11), (0, -5, 17, 13))
     for ox, oy, rx, ry in lobes:
         draw.ellipse((cx + ox - rx - 2, cy + oy - ry - 2, cx + ox + rx + 2, cy + oy + ry + 2), fill=(176, 158, 238, int(185 * fade)))
     for ox, oy, rx, ry in lobes:
         draw.ellipse((cx + ox - rx, cy + oy - ry, cx + ox + rx, cy + oy + ry), fill=(64, 54, 108, int(225 * fade)))
+    layer.alpha_composite(ov)
 
 
 def _draw_zzz(layer: Image.Image, phase: float, fonts: list) -> None:
-    draw = ImageDraw.Draw(layer, "RGBA")
-    # 3 staggered Z letters rising cleanly and fading out completely before phase=1.0
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ov, "RGBA")
     configs = [
         (0.06, 0.56, 366, 132, 0),
         (0.24, 0.74, 386, 114, 1),
@@ -312,9 +376,9 @@ def _draw_zzz(layer: Image.Image, phase: float, fonts: list) -> None:
         x = bx + math.sin(u * math.pi * 1.5) * 8.0 + u * 14.0
         y = by - u * 48.0
         f = fonts[fidx]
-        # Soft dark indigo shadow + crisp pastel lavender-white glyph
         draw.text((x + 1.5, y + 1.5), "Z", font=f, fill=(32, 28, 64, int(185 * alpha)))
         draw.text((x, y), "Z", font=f, fill=(236, 228, 255, int(245 * alpha)))
+    layer.alpha_composite(ov)
 
 
 def _encode_frames(dst: Path, total_frames: int, render_fn) -> None:
@@ -340,9 +404,11 @@ def _encode_frames(dst: Path, total_frames: int, render_fn) -> None:
         "-pix_fmt",
         "yuva420p",
         "-crf",
-        "30",
+        "28",
         "-b:v",
         "0",
+        "-g",
+        str(FPS),
         "-auto-alt-ref",
         "0",
         "-row-mt",
@@ -382,56 +448,119 @@ def main() -> int:
     def new_canvas() -> Image.Image:
         return Image.new("RGBA", (W, H), (0, 0, 0, 0))
 
-    # 1. 待机呼吸 (6.0s seamless loop)
+    # 1. 待机呼吸 (6.0s pixel-exact seamless gentle breathing + cute ear twitch + hair & tail waves)
     def anim_idle(i: int, n: int) -> Image.Image:
         t = i / n
+        tau = 2.0 * math.pi * t
         c = new_canvas()
-        breath = math.sin(t * 2.0 * math.pi * 2.0)
-        sy = 1.0 + 0.018 * breath
+        breath = math.sin(tau * 2.0)
+        sy = 1.0 + 0.010 * breath
         sx = 1.0 / math.sqrt(sy)
-        rot = 1.4 * math.sin(t * 2.0 * math.pi)
-        # Natural blink at t=0.28 and double-blink around t=0.74
+        sway = math.sin(tau)
+
+        ear_l_tw = -3.4 * _twitch(t, 0.16, 0.04)
+        ear_r_tw = -3.4 * _twitch(t, 0.62, 0.04)
+        deform = DeformParams(
+            head_dx=0.0,
+            head_dy=-0.9 * math.sin(tau * 2.0 - 0.45),
+            head_rot_deg=0.7 * math.sin(tau - 0.35),
+            ahoge_sway=3.2 * math.sin(tau * 2.0 - 0.9),
+            ahoge_bob=-1.4 * math.cos(tau * 2.0 - 0.6),
+            ear_l_bob=ear_l_tw - 0.7 * breath,
+            ear_r_bob=ear_r_tw - 0.7 * breath,
+            hair_sway=3.2 * math.sin(tau - 0.5),
+            hair_lift=-1.0 * math.sin(tau * 2.0 - 0.8),
+            hair_phase=tau * 2.0,
+            chest_expand=1.2 * breath,
+            torso_sway=0.0,
+            arm_l_dy=1.2 * math.sin(tau * 2.0 - 0.4),
+            arm_r_dy=1.2 * math.sin(tau * 2.0 - 0.4),
+            skirt_sway=1.0 * math.sin(tau - 0.6),
+            tail_wag_y=5.8,
+            tail_wag_x=2.4,
+            tail_phase=tau * 2.0,
+        )
         b1 = _bell(t, 0.26, 0.32, ramp=0.015)
         b2 = _bell(t, 0.72, 0.77, ramp=0.015)
         blink_a = max(b1, b2)
-        _blend_two_sprites(c, sp["stand"], sp["blink"], blink_a, sx=sx, sy=sy, rot_deg=rot)
-        # Subtle hairpin star twinkle
+        _blend_two_sprites(c, sp["stand"], sp["blink"], blink_a, sx=sx, sy=sy, rot_deg=0.35 * sway, deform=deform)
         glint = _bell(t, 0.44, 0.60, ramp=0.06)
         if glint > 0.01:
-            _draw_four_star(c, 376, 128, 9.0 * glint, (245, 204, 110), glint * 0.85, rot_deg=t * 90)
+            _draw_four_star(c, 376 + 1.0 * sway, 128 - 1.2 * breath, 9.0 * glint, (245, 204, 110), glint * 0.85, rot_deg=t * 90)
         return c
 
-    # 2. 拖拽悬空 (3.0s seamless pendulum loop)
+    # 2. 拖拽悬空 (3.0s pendulum + reactive trailing hair, ears, skirt & tail)
     def anim_drag(i: int, n: int) -> Image.Image:
         t = i / n
+        tau = 2.0 * math.pi * t
         c = new_canvas()
-        rot = 7.5 * math.sin(t * 2.0 * math.pi)
-        dy = -16.0 + 4.5 * math.cos(t * 2.0 * math.pi * 2.0)
-        dx = 5.0 * math.sin(t * 2.0 * math.pi)
-        _composite_sprite(c, sp["drag"], dx=dx, dy=dy, sx=0.985, sy=1.02, rot_deg=rot, pivot="top")
+        swing = math.sin(tau)
+        lag = math.sin(tau - 0.85)
+        rot = 4.8 * swing
+        dy = -14.0 + 3.5 * math.cos(tau * 2.0)
+        dx = 3.5 * swing
+        deform = DeformParams(
+            head_rot_deg=-0.9 * lag,
+            ahoge_sway=-4.2 * lag,
+            ahoge_bob=1.5 * math.cos(tau * 2.0),
+            ear_l_bob=1.4 * math.sin(tau * 2.0),
+            ear_r_bob=1.4 * math.sin(tau * 2.0 + 0.5),
+            hair_sway=-6.2 * lag,
+            hair_lift=-2.2 * abs(swing),
+            hair_phase=tau * 2.0,
+            arm_l_dy=3.0 * math.sin(tau * 2.0),
+            arm_r_dy=-3.0 * math.sin(tau * 2.0),
+            skirt_sway=-4.2 * lag,
+            skirt_flare=1.8 * abs(swing),
+            tail_wag_y=7.5,
+            tail_wag_x=3.2,
+            tail_phase=tau * 3.0,
+        )
+        _composite_sprite(c, sp["drag"], dx=dx, dy=dy, sx=0.99, sy=1.015, rot_deg=rot, pivot="top", deform=deform)
         return c
 
-    # 3. 点击-开心跃动 (3.6s)
+    # 3. 点击-开心跃动 (3.6s bouncy arcs + soft hair billow + excited ears/tail)
     def anim_happy(i: int, n: int) -> Image.Image:
         t = i / n
+        tau = 2.0 * math.pi * t
         c = new_canvas()
         if t < 0.14:
             u = _ease_in_out(t / 0.14)
-            sy = 1.0 - 0.09 * u
-            _composite_sprite(c, sp["stand"], sx=1.0 / math.sqrt(sy), sy=sy)
+            sy = 1.0 - 0.065 * u
+            deform = DeformParams(
+                head_dy=1.4 * u,
+                ear_l_bob=2.0 * u,
+                ear_r_bob=2.0 * u,
+                hair_lift=-2.2 * u,
+                skirt_flare=2.2 * u,
+                tail_wag_y=5.0,
+                tail_phase=tau * 4.0,
+            )
+            _composite_sprite(c, sp["stand"], sx=1.0 / math.sqrt(sy), sy=sy, deform=deform)
         elif t < 0.72:
             u = (t - 0.14) / 0.58
-            # Two cute bouncy arcs
             arc = abs(math.sin(u * math.pi * 2.0))
-            jump_h = 46.0 * (arc ** 0.75)
-            sy = 1.0 + 0.05 * arc - 0.04 * (1.0 - arc)
+            vel = math.cos(u * math.pi * 2.0)
+            jump_h = 38.0 * (arc ** 0.75)
+            sy = 1.0 + 0.036 * arc - 0.028 * (1.0 - arc)
             sx = 1.0 / math.sqrt(sy)
-            rot = 4.0 * math.sin(u * math.pi * 2.0)
+            rot = 1.8 * math.sin(u * math.pi * 2.0)
+            deform = DeformParams(
+                head_rot_deg=1.2 * math.sin(u * math.pi * 2.0 - 0.4),
+                ahoge_bob=3.0 * vel,
+                ahoge_sway=3.5 * math.sin(u * math.pi * 4.0),
+                ear_l_bob=-2.6 * arc + 1.2 * vel,
+                ear_r_bob=-2.6 * arc + 1.2 * vel,
+                hair_lift=3.8 * vel - 2.6 * (1.0 - arc),
+                hair_sway=4.2 * math.sin(u * math.pi * 2.0 - 0.6),
+                hair_phase=u * math.pi * 4.0,
+                skirt_flare=2.8 * (1.0 - 0.4 * arc),
+                tail_wag_y=8.5,
+                tail_wag_x=3.5,
+                tail_phase=u * math.pi * 6.0,
+            )
             fade_in = min(1.0, u / 0.08)
-            if fade_in < 1.0:
-                _composite_sprite(c, sp["stand"], dy=-jump_h, sx=sx, sy=sy, rot_deg=rot, opacity=1.0 - fade_in)
-            _composite_sprite(c, sp["happy"], dy=-jump_h, sx=sx, sy=sy, rot_deg=rot, opacity=fade_in)
-            # Burst of glowing 4-point lavender & amber stars
+            _blend_two_sprites(c, sp["stand"], sp["happy"], fade_in, dy=-jump_h, sx=sx, sy=sy, rot_deg=rot, deform=deform)
             for k in range(6):
                 ang = -math.pi * 0.85 + k * (math.pi * 0.70 / 5.0)
                 dist = 65.0 + u * 85.0
@@ -442,98 +571,193 @@ def main() -> int:
                 _draw_four_star(c, px, py, 10.5 - (k % 2) * 2, col, sa, rot_deg=u * 160 + k * 25)
         else:
             u = (t - 0.72) / 0.28
-            # Cushioned landing bounce back to stand
             bounce = math.sin(u * math.pi) * math.exp(-2.5 * u)
-            sy = 1.0 - 0.08 * bounce
+            sy = 1.0 - 0.055 * bounce
             fade = min(1.0, u / 0.35)
-            if fade < 1.0:
-                _composite_sprite(c, sp["happy"], sx=1.0 / math.sqrt(sy), sy=sy, opacity=1.0 - fade)
-            _composite_sprite(c, sp["stand"], sx=1.0 / math.sqrt(sy), sy=sy, opacity=fade)
+            deform = DeformParams(
+                hair_lift=-3.2 * bounce,
+                ahoge_bob=2.4 * bounce,
+                ear_l_bob=1.8 * bounce,
+                ear_r_bob=1.8 * bounce,
+                skirt_flare=2.0 * bounce,
+                tail_wag_y=5.0 * (1.0 - u),
+                tail_phase=tau * 3.0,
+            )
+            _blend_two_sprites(c, sp["happy"], sp["stand"], fade, sx=1.0 / math.sqrt(sy), sy=sy, deform=deform)
         return c
 
-    # 4. 点击-傲娇害羞 (4.0s)
+    # 4. 点击-傲娇害羞 (4.0s gentle shy tilt + ear twitch + hair/tail flutter)
     def anim_shy(i: int, n: int) -> Image.Image:
         t = i / n
+        tau = 2.0 * math.pi * t
         c = new_canvas()
         blend = _bell(t, 0.06, 0.94, ramp=0.10)
-        hop = -14.0 * math.sin(min(1.0, t / 0.14) * math.pi) if t < 0.14 else 0.0
-        wiggle = 4.8 * math.sin((t - 0.12) * 2.0 * math.pi * 2.0) * blend
-        dx = 5.0 * math.sin((t - 0.12) * 2.0 * math.pi * 2.0) * blend
-        sy = 1.0 + 0.018 * math.sin(t * 2.0 * math.pi * 3.0)
+        hop = -9.0 * math.sin(min(1.0, t / 0.14) * math.pi) if t < 0.14 else 0.0
+        w = math.sin((t - 0.12) * 2.0 * math.pi * 2.0) * blend
+        wiggle = 1.6 * w
+        dx = 2.0 * w
+        sy = 1.0 + 0.011 * math.sin(tau * 3.0)
         sx = 1.0 / math.sqrt(sy)
-        _blend_two_sprites(c, sp["stand"], sp["shy"], blend, dx=dx, dy=hop, sx=sx, sy=sy, rot_deg=wiggle)
+        deform = DeformParams(
+            head_rot_deg=1.6 * w,
+            head_dx=0.0,
+            ear_l_bob=2.0 * blend - 3.0 * _twitch(t, 0.38, 0.045),
+            ear_r_bob=1.5 * blend - 3.0 * _twitch(t, 0.66, 0.045),
+            ahoge_sway=3.8 * math.sin(tau * 3.0),
+            hair_sway=3.8 * math.sin(tau * 2.0 - 0.6) * blend,
+            hair_phase=tau * 2.0,
+            skirt_sway=2.0 * w,
+            tail_wag_y=7.2 * (0.4 + 0.6 * blend),
+            tail_wag_x=3.0,
+            tail_phase=tau * 4.0,
+        )
+        _blend_two_sprites(c, sp["stand"], sp["shy"], blend, dx=dx, dy=hop, sx=sx, sy=sy, rot_deg=wiggle, deform=deform)
         if blend > 0.01:
-            # Small rose & lavender sparkle accents
             for k, (ox, oy, col) in enumerate(((-96, 126, (240, 128, 158)), (100, 112, (186, 166, 255)))):
                 sa = blend * (0.55 + 0.45 * math.sin(t * 12.0 + k * 2.0))
-                _draw_four_star(c, CENTER_X + ox, oy + math.sin(t * 6.28 + k) * 4, 8.0, col, sa, rot_deg=t * 90)
+                _draw_four_star(c, CENTER_X + ox, oy + math.sin(tau + k) * 4, 8.0, col, sa, rot_deg=t * 90)
         return c
 
-    # 5. 状态-思考 (4.5s)
+    # 5. 状态-思考 (4.5s gentle contemplative tilt + curious ear perks + soft hair & tail)
     def anim_think(i: int, n: int) -> Image.Image:
         t = i / n
+        tau = 2.0 * math.pi * t
         c = new_canvas()
         blend = _bell(t, 0.04, 0.96, ramp=0.10)
-        sy = 1.0 + 0.016 * math.sin(t * 2.0 * math.pi * 2.0)
-        rot = 2.2 * math.sin(t * 2.0 * math.pi) * blend
-        _blend_two_sprites(c, sp["stand"], sp["think"], blend, sx=1.0 / math.sqrt(sy), sy=sy, rot_deg=rot)
+        sy = 1.0 + 0.010 * math.sin(tau * 2.0)
+        tilt = math.sin(tau) * blend
+        deform = DeformParams(
+            head_rot_deg=1.4 * tilt,
+            head_dx=0.0,
+            head_dy=-0.8 * math.sin(tau * 2.0),
+            ear_l_bob=-3.0 * _twitch(t, 0.25, 0.05) - 0.8 * tilt,
+            ear_r_bob=-3.0 * _twitch(t, 0.68, 0.05) + 0.8 * tilt,
+            ahoge_sway=3.6 * math.sin(tau * 2.0 - 0.6),
+            hair_sway=3.4 * math.sin(tau - 0.5),
+            hair_phase=tau * 2.0,
+            chest_expand=1.2 * math.sin(tau * 2.0),
+            tail_wag_y=6.0,
+            tail_wag_x=2.4,
+            tail_phase=tau * 2.0,
+        )
+        _blend_two_sprites(c, sp["stand"], sp["think"], blend, sx=1.0 / math.sqrt(sy), sy=sy, rot_deg=0.6 * tilt, deform=deform)
         _draw_thought_bubbles(c, t, _bell(t, 0.08, 0.90, ramp=0.12))
         return c
 
-    # 6. 状态-工作 (4.5s)
+    # 6. 状态-工作 (4.5s focused typing arm rhythm + subtle nod + lively hair & tail)
     def anim_work(i: int, n: int) -> Image.Image:
         t = i / n
+        tau = 2.0 * math.pi * t
         c = new_canvas()
         blend = _bell(t, 0.04, 0.96, ramp=0.10)
-        # Rhythmic enthusiastic typing bob
-        bob = abs(math.sin(t * 2.0 * math.pi * 5.0)) * blend
-        sy = 1.0 - 0.024 * bob
+        bob = abs(math.sin(tau * 5.0)) * blend
+        sy = 1.0 - 0.012 * bob
         sx = 1.0 / math.sqrt(sy)
-        rot = 1.8 * math.sin(t * 2.0 * math.pi * 2.5) * blend
-        _blend_two_sprites(c, sp["stand"], sp["work"], blend, sx=sx, sy=sy, rot_deg=rot)
+        deform = DeformParams(
+            head_dy=1.2 * bob,
+            head_rot_deg=0.8 * math.sin(tau * 2.5) * blend,
+            ahoge_bob=-2.2 * bob,
+            ahoge_sway=3.0 * math.sin(tau * 5.0),
+            ear_l_bob=-1.8 * blend + 1.0 * bob,
+            ear_r_bob=-1.8 * blend + 1.0 * bob,
+            hair_sway=3.4 * math.sin(tau * 2.5 - 0.5) * blend,
+            hair_lift=-1.8 * bob,
+            hair_phase=tau * 5.0,
+            arm_l_dy=3.8 * math.sin(tau * 6.0) * blend,
+            arm_r_dy=-3.8 * math.sin(tau * 6.0) * blend,
+            skirt_sway=1.2 * math.sin(tau * 2.5) * blend,
+            tail_wag_y=6.8,
+            tail_wag_x=2.8,
+            tail_phase=tau * 4.0,
+        )
+        _blend_two_sprites(c, sp["stand"], sp["work"], blend, sx=sx, sy=sy, rot_deg=0.55 * math.sin(tau * 2.5) * blend, deform=deform)
         _draw_holo_console(c, t, _bell(t, 0.08, 0.90, ramp=0.12))
         return c
 
-    # 7. 状态-整理 (4.5s)
+    # 7. 状态-整理 (4.5s gentle head nod + flowing hair & tail)
     def anim_result(i: int, n: int) -> Image.Image:
         t = i / n
+        tau = 2.0 * math.pi * t
         c = new_canvas()
         blend = _bell(t, 0.05, 0.95, ramp=0.10)
-        sy = 1.0 + 0.016 * math.sin(t * 2.0 * math.pi * 2.0)
-        rot = 1.6 * math.sin(t * 2.0 * math.pi) * blend
-        _blend_two_sprites(c, sp["stand"], sp["think"], blend, sx=1.0 / math.sqrt(sy), sy=sy, rot_deg=rot)
+        sy = 1.0 + 0.010 * math.sin(tau * 2.0)
+        deform = DeformParams(
+            head_rot_deg=1.0 * math.sin(tau * 2.0) * blend,
+            head_dy=-1.0 * math.sin(tau * 3.0) * blend,
+            ahoge_sway=3.0 * math.sin(tau * 2.0 - 0.5),
+            ear_l_bob=-1.6 * blend,
+            ear_r_bob=-1.6 * blend - 2.6 * _twitch(t, 0.52, 0.045),
+            hair_sway=3.2 * math.sin(tau * 2.0 - 0.7),
+            hair_phase=tau * 2.0,
+            arm_l_dy=2.2 * math.sin(tau * 2.0) * blend,
+            arm_r_dy=-2.2 * math.sin(tau * 2.0) * blend,
+            tail_wag_y=6.2,
+            tail_wag_x=2.4,
+            tail_phase=tau * 3.0,
+        )
+        _blend_two_sprites(c, sp["stand"], sp["think"], blend, sx=1.0 / math.sqrt(sy), sy=sy, rot_deg=0.5 * math.sin(tau) * blend, deform=deform)
         _draw_crystal_cards(c, t, _bell(t, 0.08, 0.90, ramp=0.12))
         return c
 
-    # 8. 状态-等待 (4.5s seamless loop)
+    # 8. 状态-等待 (4.5s gentle expectant sway + alternating ear perks + wagging tail)
     def anim_waiting(i: int, n: int) -> Image.Image:
         t = i / n
+        tau = 2.0 * math.pi * t
         c = new_canvas()
-        rock = math.sin(t * 2.0 * math.pi * 2.0)
-        rot = 3.8 * rock
-        dx = 4.5 * rock
-        sy = 1.0 + 0.015 * math.cos(t * 2.0 * math.pi * 4.0)
+        rock = math.sin(tau * 2.0)
+        rot = 1.2 * rock
+        dx = 1.8 * rock
+        sy = 1.0 + 0.010 * math.cos(tau * 4.0)
+        deform = DeformParams(
+            head_rot_deg=1.1 * math.sin(tau * 2.0 - 0.3),
+            head_dx=0.0,
+            ahoge_sway=3.8 * math.sin(tau * 2.0 - 0.8),
+            ear_l_bob=-3.0 * _twitch(t, 0.20, 0.045) - 0.8 * rock,
+            ear_r_bob=-3.0 * _twitch(t, 0.70, 0.045) + 0.8 * rock,
+            hair_sway=4.0 * math.sin(tau * 2.0 - 0.75),
+            hair_phase=tau * 2.0,
+            skirt_sway=2.2 * math.sin(tau * 2.0 - 0.5),
+            tail_wag_y=7.2,
+            tail_wag_x=3.0,
+            tail_phase=tau * 3.0,
+        )
         blink_a = max(_bell(t, 0.22, 0.29, ramp=0.018), _bell(t, 0.68, 0.74, ramp=0.018))
-        _blend_two_sprites(c, sp["stand"], sp["blink"], blink_a, dx=dx, sx=1.0 / math.sqrt(sy), sy=sy, rot_deg=rot)
-        # Gentle pulsing expectant star dot on upper-right
-        p_star = 0.45 + 0.55 * math.sin(t * 2.0 * math.pi * 2.0)
+        _blend_two_sprites(c, sp["stand"], sp["blink"], blink_a, dx=dx, sx=1.0 / math.sqrt(sy), sy=sy, rot_deg=rot, deform=deform)
+        p_star = 0.45 + 0.55 * math.sin(tau * 2.0)
         _draw_four_star(c, 412, 108, 8.5, (245, 196, 94), p_star * 0.85, rot_deg=t * 180)
         return c
 
-    # 9. 状态-完成 (4.0s)
+    # 9. 状态-完成 (4.0s celebratory jumps + clean hair/ear/skirt/tail celebration)
     def anim_success(i: int, n: int) -> Image.Image:
         t = i / n
+        tau = 2.0 * math.pi * t
         c = new_canvas()
         blend = _bell(t, 0.08, 0.86, ramp=0.08)
         jump = 0.0
+        vel = 0.0
         if 0.08 <= t <= 0.78:
             u = (t - 0.08) / 0.70
-            jump = 42.0 * (abs(math.sin(u * math.pi * 2.0)) ** 0.8)
-        sy = 1.0 + 0.03 * (jump / 42.0)
+            arc = abs(math.sin(u * math.pi * 2.0))
+            jump = 34.0 * (arc ** 0.8)
+            vel = math.cos(u * math.pi * 2.0)
+        sy = 1.0 + 0.022 * (jump / 34.0)
         sx = 1.0 / math.sqrt(sy)
-        rot = 3.5 * math.sin(t * 2.0 * math.pi * 2.0) * blend
-        _blend_two_sprites(c, sp["stand"], sp["happy"], blend, dy=-jump, sx=sx, sy=sy, rot_deg=rot)
-        # Starlight confetti shower
+        rot = 1.4 * math.sin(tau * 2.0) * blend
+        deform = DeformParams(
+            head_rot_deg=1.2 * math.sin(tau * 2.0 - 0.4) * blend,
+            ahoge_bob=3.0 * vel * blend,
+            ahoge_sway=4.0 * math.sin(tau * 3.0) * blend,
+            ear_l_bob=-2.6 * blend + 1.2 * vel,
+            ear_r_bob=-2.6 * blend + 1.2 * vel,
+            hair_lift=(3.2 * vel - 2.0) * blend,
+            hair_sway=4.5 * math.sin(tau * 2.0 - 0.6) * blend,
+            hair_phase=tau * 3.0,
+            skirt_flare=2.8 * blend,
+            tail_wag_y=8.5,
+            tail_wag_x=3.5,
+            tail_phase=tau * 5.0,
+        )
+        _blend_two_sprites(c, sp["stand"], sp["happy"], blend, dy=-jump, sx=sx, sy=sy, rot_deg=rot, deform=deform)
         fx_fade = _bell(t, 0.08, 0.90, ramp=0.10)
         if fx_fade > 0.01:
             palette = [(182, 162, 255), (245, 196, 94), (150, 184, 250), (240, 128, 158)]
@@ -545,80 +769,104 @@ def main() -> int:
                 _draw_four_star(c, px, py, 7.0 + (k % 3) * 2.0, palette[k % len(palette)], sa, rot_deg=u * 200 + k * 30)
         return c
 
-    # 10. 状态-报错 (4.2s)
+    # 10. 状态-报错 (4.2s gently drooping ears + soft sigh slump)
     def anim_error(i: int, n: int) -> Image.Image:
         t = i / n
+        tau = 2.0 * math.pi * t
         c = new_canvas()
         blend = _bell(t, 0.06, 0.92, ramp=0.10)
-        # Subtle tired sigh slump
-        slump = 0.035 * (0.5 - 0.5 * math.cos(t * 2.0 * math.pi * 2.0)) * blend
-        sy = 1.0 - slump
+        slump = (0.5 - 0.5 * math.cos(tau * 2.0)) * blend
+        sy = 1.0 - 0.022 * slump
         sx = 1.0 / math.sqrt(sy)
-        rot = -2.8 * math.sin(t * 2.0 * math.pi) * blend
-        _blend_two_sprites(c, sp["stand"], sp["error"], blend, sx=sx, sy=sy, rot_deg=rot)
+        deform = DeformParams(
+            head_dy=1.6 * slump,
+            head_rot_deg=-1.3 * math.sin(tau) * blend,
+            ear_l_bob=3.8 * blend,
+            ear_r_bob=3.8 * blend,
+            ear_spread=1.8 * blend,
+            ahoge_bob=2.5 * blend,
+            ahoge_sway=-1.8 * math.sin(tau) * blend,
+            hair_sway=2.2 * math.sin(tau - 0.6) * blend,
+            hair_phase=tau,
+            tail_wag_y=2.8,
+            tail_phase=tau,
+        )
+        _blend_two_sprites(c, sp["stand"], sp["error"], blend, sx=sx, sy=sy, rot_deg=-0.8 * math.sin(tau) * blend, deform=deform)
         _draw_sweat_and_cloud(c, t, _bell(t, 0.10, 0.88, ramp=0.12))
         return c
 
-    # 11. 睡觉-开始 (3.5s: stand -> blink -> curled sleep, ends cleanly on sleep!)
+    # 11. 睡觉-开始 (3.5s drowsy yawn -> curled sleep, ends pixel-exact on sleep!)
     def anim_sleep_start(i: int, n: int) -> Image.Image:
         t = i / n
         c = new_canvas()
         if t < 0.30:
-            # Drowsy yawn stretch + eyes closing
             u = t / 0.30
             b = _ease_in_out(min(1.0, u * 1.6))
             sy = 1.0 + 0.04 * math.sin(u * math.pi)
-            _composite_sprite(c, sp["stand"], sx=1.0 / math.sqrt(sy), sy=sy, opacity=1.0 - b)
-            _composite_sprite(c, sp["blink"], sx=1.0 / math.sqrt(sy), sy=sy, opacity=b)
+            deform = DeformParams(
+                head_dy=3.0 * u,
+                ear_l_bob=4.5 * u,
+                ear_r_bob=4.5 * u,
+                ahoge_bob=2.5 * u,
+                hair_sway=3.0 * math.sin(u * math.pi),
+            )
+            _blend_two_sprites(c, sp["stand"], sp["blink"], b, sx=1.0 / math.sqrt(sy), sy=sy, deform=deform)
         elif t < 0.72:
-            # Gentle sink down into curled sleep pose
             u = _ease_in_out((t - 0.30) / 0.42)
             sy_b = 1.0 - 0.18 * u
             _composite_sprite(c, sp["blink"], sx=1.0 + 0.08 * u, sy=sy_b, opacity=1.0 - u)
             sy_s = 0.92 + 0.08 * u
             _composite_sprite(c, sp["sleep"], sx=1.0 / math.sqrt(sy_s), sy=sy_s, opacity=u)
         else:
-            # Settle softly into exact sleep frame (matches frame 0 of 睡觉-循环)
             u = (t - 0.72) / 0.28
             settle = math.sin(u * math.pi) * (1.0 - u)
             sy = 1.0 - 0.025 * settle
             _composite_sprite(c, sp["sleep"], sx=1.0 / math.sqrt(sy), sy=sy)
         return c
 
-    # 12. 睡觉-循环 (5.0s pixel-exact seamless loop on sleep!)
+    # 12. 睡觉-循环 (5.0s pixel-exact seamless loop with soft dream ear twitch & breathing!)
     def anim_sleep_loop(i: int, n: int) -> Image.Image:
         t = i / n
+        tau = 2.0 * math.pi * t
         c = new_canvas()
-        # Starts & ends at sin(0)=sin(2pi)=0 -> exact match with start/end!
-        breath = math.sin(t * 2.0 * math.pi * 2.0)
+        breath = math.sin(tau * 2.0)
         sy = 1.0 + 0.022 * breath
         sx = 1.0 / math.sqrt(sy)
-        _composite_sprite(c, sp["sleep"], sx=sx, sy=sy)
+        deform = DeformParams(
+            ear_l_bob=-3.5 * _twitch(t, 0.36, 0.04),
+            ear_r_bob=-2.5 * _twitch(t, 0.74, 0.04),
+            ahoge_sway=3.2 * math.sin(tau * 2.0 - 0.5),
+            hair_sway=2.4 * math.sin(tau),
+            hair_phase=tau * 2.0,
+        )
+        _composite_sprite(c, sp["sleep"], sx=sx, sy=sy, deform=deform)
         _draw_zzz(c, t, zzz_fonts)
         return c
 
-    # 13. 睡觉-起来 (3.5s: sleep -> wake stretch -> stand)
+    # 13. 睡觉-起来 (3.5s sleep -> wake stretch -> stand)
     def anim_sleep_end(i: int, n: int) -> Image.Image:
         t = i / n
         c = new_canvas()
         if t < 0.24:
-            # Cute wake-up wiggle in sleep pose
             u = t / 0.24
             rot = 3.0 * math.sin(u * math.pi * 2.0)
-            _composite_sprite(c, sp["sleep"], rot_deg=rot)
+            deform = DeformParams(ear_l_bob=-3.0 * math.sin(u * math.pi), ear_r_bob=-3.0 * math.sin(u * math.pi))
+            _composite_sprite(c, sp["sleep"], rot_deg=rot, deform=deform)
         elif t < 0.68:
-            # Rise & stretch into blink
             u = _ease_in_out((t - 0.24) / 0.44)
             _composite_sprite(c, sp["sleep"], sy=1.0 + 0.08 * u, opacity=1.0 - u)
             sy_b = 0.88 + 0.16 * u
             _composite_sprite(c, sp["blink"], sx=1.0 / math.sqrt(sy_b), sy=sy_b, opacity=u)
         else:
-            # Eyes open brightly + soft landing settle into exact stand frame
             u = (t - 0.68) / 0.32
             open_b = _ease_in_out(min(1.0, u * 1.8))
             sy = 1.04 - 0.04 * _ease_in_out(u)
-            _composite_sprite(c, sp["blink"], sx=1.0 / math.sqrt(sy), sy=sy, opacity=1.0 - open_b)
-            _composite_sprite(c, sp["stand"], sx=1.0 / math.sqrt(sy), sy=sy, opacity=open_b)
+            deform = DeformParams(
+                ear_l_bob=-3.5 * (1.0 - u),
+                ear_r_bob=-3.5 * (1.0 - u),
+                hair_lift=-3.0 * math.sin(u * math.pi),
+            )
+            _blend_two_sprites(c, sp["blink"], sp["stand"], open_b, sx=1.0 / math.sqrt(sy), sy=sy, deform=deform)
         return c
 
     jobs = [
@@ -643,7 +891,7 @@ def main() -> int:
         _encode_frames(dst, frames, fn)
         print(f"[{idx:02d}/{len(jobs)}] {name}.webm ({sec:.1f}s, {frames}f) -> {dst.stat().st_size / 1024:.0f} KB", flush=True)
 
-    print(f"全部 {len(jobs)} 个动画渲染完成 -> {STEP04_DIR}")
+    print(f"全部 {len(jobs)} 个核心动画渲染完成 -> {STEP04_DIR}")
     return 0
 
 
